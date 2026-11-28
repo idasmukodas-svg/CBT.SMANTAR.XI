@@ -24,7 +24,7 @@ import {
 // [KONFIGURASI PER REPO / PER TINGKAT UJIAN]
 // Ganti TINGKAT_AKTIF ("X", "XI", atau "XII") dan firebaseConfig sesuai repo
 // ===================================================
-const TINGKAT_AKTIF = "X"; // Ubah ke "XI" untuk repo Kelas XI, atau "XII" untuk repo Kelas XII
+const TINGKAT_AKTIF = "XI"; // Ubah ke "XI" untuk repo Kelas XI, atau "XII" untuk repo Kelas XII
 const APP_IDENTITY = `CBT SMAN 1 TARAJU - KELAS ${TINGKAT_AKTIF}`;
 window.TINGKAT_AKTIF = TINGKAT_AKTIF;
 window.APP_IDENTITY = APP_IDENTITY;
@@ -32,13 +32,13 @@ if (typeof window.syncIdentitasTingkatUI === "function") {
   window.syncIdentitasTingkatUI();
 }
 const firebaseConfig = {
-  apiKey: "AIzaSyB8mf6lZYScBAm9AxuiyNvOfVNbgg8XUM4",
-  authDomain: "cbtsmantarx.firebaseapp.com",
-  projectId: "cbtsmantarx",
-  storageBucket: "cbtsmantarx.firebasestorage.app",
-  messagingSenderId: "997454284079",
-  appId: "1:997454284079:web:1a32e76b15e2b63a6f0dda",
-  measurementId: "G-K2PQTC44G6"
+  apiKey: "AIzaSyA603bxwM3joi_7X0pB48tX-KhTfCaNJfs",
+  authDomain: "cbtsmantar11.firebaseapp.com",
+  projectId: "cbtsmantar11",
+  storageBucket: "cbtsmantar11.firebasestorage.app",
+  messagingSenderId: "660881658927",
+  appId: "1:660881658927:web:6dd8a5481df1f0b11762da",
+  measurementId: "G-98SF700XHW"
 };
 
 const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
