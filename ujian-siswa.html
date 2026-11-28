@@ -286,15 +286,14 @@ import {
     const APP_IDENTITY = `CBT SMAN 1 TARAJU - KELAS ${TINGKAT_AKTIF}`;
 
     const firebaseConfig = {
-       apiKey: "AIzaSyA603bxwM3joi_7X0pB48tX-KhTfCaNJfs"
-        authDomain: "cbtsmantar11.firebaseapp.com"
-        projectId: "cbtsmantar11"
-        storageBucket: "cbtsmantar11.firebasestorage.app"
-        messagingSenderId: "660881658927"
-        appId: "1:660881658927:web:6dd8a5481df1f0b11762da"
-        measurementId: "G-98SF700XHW
-      };
-          
+  apiKey: "AIzaSyA603bxwM3joi_7X0pB48tX-KhTfCaNJfs",
+  authDomain: "cbtsmantar11.firebaseapp.com",
+  projectId: "cbtsmantar11",
+  storageBucket: "cbtsmantar11.firebasestorage.app",
+  messagingSenderId: "660881658927",
+  appId: "1:660881658927:web:6dd8a5481df1f0b11762da",
+  measurementId: "G-98SF700XHW"
+};          
       const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
       const auth = getAuth(app);
       const firestoreDb = getFirestore(app);
