@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title id="pageTitleSiswa">Ujian Online - Portal Siswa CBT SMAN 1 TARAJU - KELAS X</title>
+  <title id="pageTitleSiswa">Ujian Online - Portal Siswa CBT SMAN 1 TARAJU - KELAS XI</title>
   <!-- Bootstrap 5 CSS -->
   <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.5/font/bootstrap-icons.css" rel="stylesheet">
@@ -134,7 +134,7 @@
         <div class="card border-0 shadow-lg rounded-3">
           <div class="card-header bg-primary text-white text-center py-3">
             <h5 class="fw-bold mb-0"><i class="bi bi-person-check me-2"></i>Masuk Ujian CBT</h5>
-            <small class="opacity-75" id="labelTingkatLogin">SMAN 1 TARAJU - KELAS X</small>
+            <small class="opacity-75" id="labelTingkatLogin">SMAN 1 TARAJU - KELAS XI</small>
           </div>
           <div class="card-body p-4">
             <form id="formLoginSiswa">
@@ -282,17 +282,17 @@ import {
   serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
-    const TINGKAT_AKTIF = "X"; // Ubah ke "XI" atau "XII" saat kloning ke repo tingkat lain
+    const TINGKAT_AKTIF = "XI"; // Ubah ke "XI" atau "XII" saat kloning ke repo tingkat lain
     const APP_IDENTITY = `CBT SMAN 1 TARAJU - KELAS ${TINGKAT_AKTIF}`;
 
     const firebaseConfig = {
-        apiKey: "AIzaSyB8mf6lZYScBAm9AxuiyNvOfVNbgg8XUM4",
-        authDomain: "cbtsmantarx.firebaseapp.com",
-        projectId: "cbtsmantarx",
-        storageBucket: "cbtsmantarx.firebasestorage.app",
-        messagingSenderId: "997454284079",
-        appId: "1:997454284079:web:1a32e76b15e2b63a6f0dda",
-        measurementId: "G-K2PQTC44G6"
+       apiKey: "AIzaSyA603bxwM3joi_7X0pB48tX-KhTfCaNJfs"
+        authDomain: "cbtsmantar11.firebaseapp.com"
+        projectId: "cbtsmantar11"
+        storageBucket: "cbtsmantar11.firebasestorage.app"
+        messagingSenderId: "660881658927"
+        appId: "1:660881658927:web:6dd8a5481df1f0b11762da"
+        measurementId: "G-98SF700XHW
       };
           
       const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
