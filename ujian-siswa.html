@@ -268,43 +268,57 @@
   <!-- Cloud Firestore Logic (SMAN 1 TARAJU) -->
   <script type="module">
     import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-app.js";
-import { getAuth } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
-import {
-  getFirestore,
-  collection,
-  doc,
-  getDoc,
-  getDocs,
-  setDoc,
-  query,
-  where,
-  onSnapshot,
-  serverTimestamp
-} from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
+    import { getAuth } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-auth.js";
+    import {
+      getFirestore,
+      collection,
+      doc,
+      getDoc,
+      getDocs,
+      setDoc,
+      query,
+      where,
+      onSnapshot,
+      serverTimestamp
+    } from "https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore.js";
 
     const TINGKAT_AKTIF = "XI"; // Ubah ke "XI" atau "XII" saat kloning ke repo tingkat lain
     const APP_IDENTITY = `CBT SMAN 1 TARAJU - KELAS ${TINGKAT_AKTIF}`;
 
     const firebaseConfig = {
-  apiKey: "AIzaSyA603bxwM3joi_7X0pB48tX-KhTfCaNJfs",
-  authDomain: "cbtsmantar11.firebaseapp.com",
-  projectId: "cbtsmantar11",
-  storageBucket: "cbtsmantar11.firebasestorage.app",
-  messagingSenderId: "660881658927",
-  appId: "1:660881658927:web:6dd8a5481df1f0b11762da",
-  measurementId: "G-98SF700XHW"
-};          
-      const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-      const auth = getAuth(app);
-      const firestoreDb = getFirestore(app);
-      window.firestoreDb = firestoreDb;
-    
+      apiKey: "AIzaSyA603bxwM3joi_7X0pB48tX-KhTfCaNJfs",
+      authDomain: "cbtsmantar11.firebaseapp.com",
+      projectId: "cbtsmantar11",
+      storageBucket: "cbtsmantar11.firebasestorage.app",
+      messagingSenderId: "660881658927",
+      appId: "1:660881658927:web:6dd8a5481df1f0b11762da",
+      measurementId: "G-98SF700XHW"
+    };
+
+    const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const firestoreDb = getFirestore(app);
+    window.firestoreDb = firestoreDb;
+
     let siswaAktif = null;
     let ujianAktif = null;
     let daftarSoalAcak = [];
     let jawabanSiswa = {};
     let soalRagu = {};
     let indeksSoalAktif = 0;
+
+    let timerInterval = null;
+    let sisaDetik = 0;
+    let warningTotal = 3;
+    let isExamActive = false;
+    let sedangKumpul = false;
+    let isSubmitting = false;
+    let isVerifyingLogin = false;
+    let lastLoginAttemptAt = 0;
+    let lastViolationAt = 0;
+    let violationReported = false;
+    let unsubStatusPeserta = null;
+    let modalKonfirmasiInstance = null;
 
     function sinkronkanIdentitasTingkatSiswa() {
       document.title = `Ujian Online - Portal Siswa ${APP_IDENTITY}`;
@@ -317,22 +331,8 @@ import {
       const elNisn = document.getElementById("inputNisn");
       if (elNisn) elNisn.placeholder = `YAKIN KELAS ${TINGKAT_AKTIF}? MASUKKAN NISN`;
     }
-      
 
-    
-    let timerInterval = null;
-    let sisaDetik = 0;
-    let warningTotal = 3;
-    let isExamActive = false;
     sinkronkanIdentitasTingkatSiswa();
-    let sedangKumpul = false;
-    let isSubmitting = false;
-    let isVerifyingLogin = false;
-    let lastLoginAttemptAt = 0;
-    let lastViolationAt = 0;
-    let violationReported = false;
-    let unsubStatusPeserta = null;
-    let modalKonfirmasiInstance = null;
 
     function sanitizeFsId(rawId) {
       return String(rawId || "").trim().replace(/[.#$\[\]\/]/g, "_") || "item";
@@ -528,34 +528,34 @@ import {
     }
 
     async function simpanJawabanFirestore(payloadHasil, payloadStatus, opsiStatus = {}) {
-  const fsDocId = getJawabanDocId(siswaAktif.nisn, ujianAktif.id);
-  const statusDocRef = doc(firestoreDb, "status_peserta", getStatusPesertaDocId(ujianAktif.id, siswaAktif.nisn));
+      const fsDocId = getJawabanDocId(siswaAktif.nisn, ujianAktif.id);
+      const statusDocRef = doc(firestoreDb, "status_peserta", getStatusPesertaDocId(ujianAktif.id, siswaAktif.nisn));
 
-  await setDoc(
-    doc(firestoreDb, "jawaban_siswa", fsDocId),
-    {
-      ...payloadHasil,
-      answers: jawabanSiswa || {},
-      soalRagu: soalRagu || {},
-      status: "selesai",
-      ...(opsiStatus.diselesaikanPaksa ? { diselesaikanPaksa: true } : {}),
-      updatedAt: serverTimestamp()
-    },
-    { merge: true }
-  );
+      await setDoc(
+        doc(firestoreDb, "jawaban_siswa", fsDocId),
+        {
+          ...payloadHasil,
+          answers: jawabanSiswa || {},
+          soalRagu: soalRagu || {},
+          status: "selesai",
+          ...(opsiStatus.diselesaikanPaksa ? { diselesaikanPaksa: true } : {}),
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      );
 
-  await setDoc(
-    statusDocRef,
-    {
-      ...payloadStatus,
-      updatedAt: serverTimestamp()
-    },
-    { merge: true }
-  ).catch((err) => {
-    console.warn("Gagal memperbarui status_peserta:", err);
-  });
-}
-    
+      await setDoc(
+        statusDocRef,
+        {
+          ...payloadStatus,
+          updatedAt: serverTimestamp()
+        },
+        { merge: true }
+      ).catch((err) => {
+        console.warn("Gagal memperbarui status_peserta:", err);
+      });
+    }
+
     function cekKelasTargetSiswa(targetKelas, kelasSiswa) {
       if (!targetKelas) return true;
       const kSiswa = String(kelasSiswa || "").toLowerCase().trim();
@@ -729,40 +729,40 @@ import {
     });
 
     function shuffleArray(array) {
-  const arr = Array.isArray(array) ? [...array] : [];
-  for (let i = arr.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
-function siapkanSoalAcak(originalListSoal) {
-  const sumberSoal = Array.isArray(originalListSoal) ? originalListSoal : [];
-  const acakSoal = shuffleArray(sumberSoal);
-
-  return acakSoal.map((s, idx) => {
-    const soalId = s.id || `SOAL_${idx}`;
-    const tipe = s.tipe || "pg";
-    const gambarUrl = bersihkanGambarDirectLink(s.gambarUrl);
-
-    if ((tipe === "pg" || tipe === "pg_kompleks") && s.opsi && typeof s.opsi === "object") {
-      const keysOpsi = Object.keys(s.opsi).filter(
-        (k) => s.opsi[k] !== undefined && s.opsi[k] !== null && String(s.opsi[k]).trim() !== ""
-      );
-      const urutanOpsi = shuffleArray(keysOpsi);
-      return { ...s, id: soalId, tipe, gambarUrl, urutanOpsi };
+      const arr = Array.isArray(array) ? [...array] : [];
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
     }
 
-    if (tipe === "mencocokkan" && Array.isArray(s.pasangan)) {
-      const urutanKanan = shuffleArray(s.pasangan.map((p) => p.kanan));
-      return { ...s, id: soalId, tipe, gambarUrl, urutanKanan };
+    function siapkanSoalAcak(originalListSoal) {
+      const sumberSoal = Array.isArray(originalListSoal) ? originalListSoal : [];
+      const acakSoal = shuffleArray(sumberSoal);
+
+      return acakSoal.map((s, idx) => {
+        const soalId = s.id || `SOAL_${idx}`;
+        const tipe = s.tipe || "pg";
+        const gambarUrl = bersihkanGambarDirectLink(s.gambarUrl);
+
+        if ((tipe === "pg" || tipe === "pg_kompleks") && s.opsi && typeof s.opsi === "object") {
+          const keysOpsi = Object.keys(s.opsi).filter(
+            (k) => s.opsi[k] !== undefined && s.opsi[k] !== null && String(s.opsi[k]).trim() !== ""
+          );
+          const urutanOpsi = shuffleArray(keysOpsi);
+          return { ...s, id: soalId, tipe, gambarUrl, urutanOpsi };
+        }
+
+        if (tipe === "mencocokkan" && Array.isArray(s.pasangan)) {
+          const urutanKanan = shuffleArray(s.pasangan.map((p) => p.kanan));
+          return { ...s, id: soalId, tipe, gambarUrl, urutanKanan };
+        }
+
+        return { ...s, id: soalId, tipe, gambarUrl };
+      });
     }
 
-    return { ...s, id: soalId, tipe, gambarUrl };
-  });
-}
-    
     function mulaiUjianFull() {
       const docEl = document.documentElement;
       if (docEl.requestFullscreen) {
@@ -1212,18 +1212,18 @@ function siapkanSoalAcak(originalListSoal) {
       const waktuJamStr = new Date().toLocaleTimeString("id-ID", { hour12: false });
 
       const payloadHasil = {
-  nisn: String(siswaAktif.nisn || ""),
-  nama: String(siswaAktif.nama || "-"),
-  kelas: String(siswaAktif.kelas || "-"),
-  ujianId: String(ujianAktif.id || ""),
-  kodeUjian: String(ujianAktif.id || ""),
-  mapel: String(ujianAktif.mapel || ""),
-  judul: String(ujianAktif.judul || ""),
-  nilai: Number.isFinite(nilaiAkhir) ? nilaiAkhir : 0,
-  konfirmasiSiswaSelesai: Boolean(opsiStatus.konfirmasiSiswaSelesai),
-  waktuSelesai: String(waktuSelesaiStr || "")
-};
-      
+        nisn: String(siswaAktif.nisn || ""),
+        nama: String(siswaAktif.nama || "-"),
+        kelas: String(siswaAktif.kelas || "-"),
+        ujianId: String(ujianAktif.id || ""),
+        kodeUjian: String(ujianAktif.id || ""),
+        mapel: String(ujianAktif.mapel || ""),
+        judul: String(ujianAktif.judul || ""),
+        nilai: Number.isFinite(nilaiAkhir) ? nilaiAkhir : 0,
+        konfirmasiSiswaSelesai: Boolean(opsiStatus.konfirmasiSiswaSelesai),
+        waktuSelesai: String(waktuSelesaiStr || "")
+      };
+
       const payloadStatus = {
         status: "selesai",
         nilai: nilaiAkhir,
