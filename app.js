@@ -49,10 +49,12 @@ window.firestoreDb = firestoreDb;
 const USE_FIRESTORE = true;
 window.USE_FIRESTORE = USE_FIRESTORE;
 const CACHE_TTL_MS = 30 * 60 * 1000;
-const FIRESTORE_BATCH_LIMIT = 400;
 
 const MODE_UJIAN_STORAGE_KEY = "cbt_mode_ujian_aktif_cache";
 window.modeUjianAktif = false;
+
+let dataMonitoringPeserta = [];
+let nisnTerpilihMonitoring = new Set();
 
 function terapkanStatusModeUjianUI(aktif) {
   window.modeUjianAktif = Boolean(aktif);
@@ -214,9 +216,7 @@ function readSessionCache(key) {
 function writeSessionCache(key, data) {
   try {
     sessionStorage.setItem(key, JSON.stringify({ savedAt: Date.now(), data }));
-  } catch {
-    // Abaikan jika penyimpanan penuh
-  }
+  } catch {}
 }
 
 function removeSessionCache(key) {
@@ -230,19 +230,11 @@ function clearMasterCache() {
     if (
       k.startsWith("cbt_master_") ||
       k.startsWith("cbt_siswa_kelas_") ||
-      k.startsWith("cbt_soal_") ||
-      k.startsWith("cbt_rekap_ujian_") ||
-      k.startsWith("cbt_monitoring_")
+      k.startsWith("cbt_soal_")
     ) {
       try { sessionStorage.removeItem(k); } catch {}
     }
   });
-}
-
-function getUjianCacheKeyForSession(sessionObj) {
-  const s = sessionObj || window.userSession || userSession || {};
-  const guruKey = sanitizeFirestoreId(s.uid || s.email || s.id || "default");
-  return isUserAdmin(s) ? "cbt_master_ujian_all" : `cbt_master_ujian_${guruKey}`;
 }
 
 let userSession = null;
@@ -292,79 +284,93 @@ function sanitizeFirestoreId(raw) {
   return String(raw ?? "").trim().replace(/[.#$\[\]\/]/g, "_") || "default";
 }
 
+function normalisasiNamaKelas(rawKelas) {
+  const teks = String(rawKelas ?? "").trim().replace(/\s+/g, " ");
+  if (!teks) return "";
+  if (teks.toLowerCase() === "semua") return "Semua";
+  return teks.replace(/^([A-Za-z0-9]+)[.\-\s]+(\d{1,2})$/, (_, tingkat, nomor) => {
+    const nomorDuaDigit = String(parseInt(nomor, 10)).padStart(2, "0");
+    return `${tingkat.toUpperCase()}.${nomorDuaDigit}`;
+  });
+}
+
+function normalisasiArrayKelas(kelasInput) {
+  const arr = Array.isArray(kelasInput)
+    ? kelasInput
+    : (typeof kelasInput === "string" ? kelasInput.split(",") : []);
+
+  const hasil = [];
+  const seen = new Set();
+
+  arr.forEach((item) => {
+    const norm = normalisasiNamaKelas(item);
+    const key = norm.toLowerCase();
+    if (norm && !seen.has(key)) {
+      seen.add(key);
+      hasil.push(norm);
+    }
+  });
+
+  return hasil;
+}
+
 function isUserAdmin(sessionObj) {
   const s = sessionObj || window.userSession || userSession || {};
   const role = String(s.role || "").toLowerCase().trim();
   return role === "admin" || role === "superadmin" || role === "kepsek";
 }
 
-window.getKelasDiampuGuru = function getKelasDiampuGuru(sessionObj) {
-  const globalSession = typeof userSession !== "undefined" ? userSession : null;
-  const s = sessionObj || window.userSession || globalSession || {};
+function getKelasDiampuGuru(sessionObj) {
+  const s = sessionObj || window.userSession || userSession || {};
+  const detail = normalisasiDetailAmpuan(s);
+  const dariDetail = Object.values(detail).flat();
+  const dariField = Array.isArray(s.kelasDiampu)
+    ? s.kelasDiampu
+    : (typeof s.kelasDiampu === "string" ? s.kelasDiampu.split(",") : []);
 
-  const detailRaw =
-    typeof normalisasiDetailAmpuan === "function"
-      ? normalisasiDetailAmpuan(s)
-      : (s.detailAmpuan || s.detail || {});
-  const dariDetail = Array.isArray(detailRaw)
-    ? detailRaw.flat(Infinity)
-    : Object.values(detailRaw || {}).flat(Infinity);
-
-  const kandidatField = [s.kelasDiampu, s.kelasAmpu, s.targetKelas, s.kelasTarget];
-  const dariField = kandidatField.flatMap((val) => {
-    if (Array.isArray(val)) return val;
-    if (typeof val === "string") return val.split(",");
-    return [];
-  });
-
-  return Array.from(
-    new Set(
-      [...dariDetail, ...dariField]
-        .map((k) => String(k || "").trim())
-        .filter(Boolean)
-    )
-  );
-};
-
-const ROMBEL_DEFAULT = Array.from({ length: 12 }, (_, idx) => `${TINGKAT_AKTIF}.${String(idx + 1).padStart(2, "0")}`);
-
-function normRombel(val) {
-  return String(val || "")
-    .trim()
-    .toUpperCase()
-    .replace(/[\s\-_]+/g, ".")
-    .replace(/^([A-Z]+)\.?0+(\d+)$/, "$1.$2");
+  return normalisasiArrayKelas([...dariField, ...dariDetail]);
 }
 
-function getDaftarKelasFilterGuru(sessionObj) {
-  const mentah = typeof getKelasDiampuGuru === "function"
-    ? getKelasDiampuGuru(sessionObj)
-    : [];
-  const ternormal = Array.from(new Set(mentah.map(normRombel).filter(Boolean)));
-  if (ternormal.length) return ternormal;
+function getKelasAmpuanUntukMapel(sessionObj, namaMapel = "") {
+  const s = sessionObj || window.userSession || userSession || {};
+  if (isUserAdmin(s)) {
+    return normalisasiArrayKelas((window.daftarKelas || daftarKelas || []).map((k) => (typeof k === "string" ? k : k?.nama)));
+  }
 
-  const masterKelas = Array.isArray(window.daftarKelas) && window.daftarKelas.length > 0
-    ? window.daftarKelas.map((k) => normRombel(k.nama)).filter(Boolean)
-    : [];
-  return masterKelas.length ? Array.from(new Set(masterKelas)) : ROMBEL_DEFAULT.map(normRombel);
+  const detail = normalisasiDetailAmpuan(s);
+  const mapelKeys = Object.keys(detail);
+  const targetMapelLower = String(namaMapel || "").trim().toLowerCase();
+
+  let kelasRaw = [];
+  if (targetMapelLower && mapelKeys.length > 0) {
+    const matchedKey = mapelKeys.find((mk) => mk.trim().toLowerCase() === targetMapelLower);
+    if (matchedKey && Array.isArray(detail[matchedKey])) {
+      kelasRaw = detail[matchedKey];
+    }
+  } else if (mapelKeys.length > 0) {
+    kelasRaw = Object.values(detail).flat();
+  }
+
+  if (kelasRaw.length === 0) {
+    kelasRaw = Array.isArray(s.kelasDiampu)
+      ? s.kelasDiampu
+      : (typeof s.kelasDiampu === "string" ? s.kelasDiampu.split(",") : []);
+  }
+
+  return normalisasiArrayKelas(kelasRaw);
 }
 
 function isKelasDiizinkanUntukUser(namaKelas, sessionObj) {
-  const kelasNorm = typeof normRombel === "function"
-    ? normRombel(namaKelas)
-    : String(namaKelas || "").trim();
-  if (!kelasNorm) return false;
-  if (typeof isUserAdmin === "function" && isUserAdmin(sessionObj)) return true;
+  const cleanKelas = normalisasiNamaKelas(namaKelas);
+  if (!cleanKelas) return false;
+  if (isUserAdmin(sessionObj)) return true;
 
-  const allowed = getDaftarKelasFilterGuru(sessionObj).map((k) => String(k).toLowerCase());
-  return allowed.includes(kelasNorm.toLowerCase());
+  const allowed = getKelasDiampuGuru(sessionObj).map((k) => normalisasiNamaKelas(k).toLowerCase());
+  return allowed.includes(cleanKelas.toLowerCase());
 }
 
 function getStatusPesertaDocId(ujianId, nisn) {
-  const cleanId = typeof sanitizeFirestoreId === "function"
-    ? sanitizeFirestoreId
-    : (v) => String(v || "").trim().replace(/[^a-zA-Z0-9_-]/g, "_");
-  return `${cleanId(ujianId)}__${cleanId(nisn)}`;
+  return `${sanitizeFirestoreId(ujianId)}__${sanitizeFirestoreId(nisn)}`;
 }
 
 function formatWaktuRekap(raw) {
@@ -415,6 +421,7 @@ function normalisasiArraySoal(rawSoal) {
 
   return JSON.parse(JSON.stringify(hasil));
 }
+
 async function ambilSoalFirestore(kodeUjian = "ujian_1") {
   const cleanId = sanitizeFirestoreId(kodeUjian);
   const cacheKey = `cbt_soal_${cleanId}`;
@@ -470,11 +477,7 @@ async function simpanSoalFirestore(kodeUjian = "ujian_1", listSoal = [], metaTam
 
   if (Array.isArray(window.daftarUjian)) {
     const ujianTarget = window.daftarUjian.find(item => item.id === cleanId || sanitizeFirestoreId(item.id) === cleanId);
-    if (ujianTarget) {
-      ujianTarget.soal = normalizedSoal;
-      ujianTarget.totalSoal = normalizedSoal.length;
-    }
-    writeSessionCache(getUjianCacheKeyForSession(window.userSession || userSession), window.daftarUjian);
+    if (ujianTarget) ujianTarget.soal = normalizedSoal;
   }
 
   return normalizedSoal;
@@ -498,7 +501,6 @@ async function simpanJawabanFirestore(kodeUjian, nisn, jawabanObj = {}, meta = {
     },
     { merge: true }
   );
-  removeSessionCache(`cbt_rekap_ujian_${cleanUjian}`);
 }
 
 async function ambilSemuaJawabanFirestore(kodeUjian = "") {
@@ -540,9 +542,7 @@ function normalisasiDetailAmpuan(guruObj) {
     Object.entries(guruObj.detailAmpuan).forEach(([m, kArr]) => {
       const cleanMapel = String(m || "").trim();
       if (!cleanMapel) return;
-      detail[cleanMapel] = Array.isArray(kArr)
-        ? kArr.map(k => String(k).trim()).filter(Boolean)
-        : [];
+      detail[cleanMapel] = normalisasiArrayKelas(kArr);
     });
     return detail;
   }
@@ -551,11 +551,7 @@ function normalisasiDetailAmpuan(guruObj) {
     ? guruObj.mapelDiampu
     : (guruObj.mapel ? [guruObj.mapel] : []);
 
-  const kelasArr = Array.isArray(guruObj.kelasDiampu)
-    ? guruObj.kelasDiampu
-    : (typeof guruObj.kelasDiampu === "string" && guruObj.kelasDiampu.trim()
-        ? guruObj.kelasDiampu.split(",").map(k => k.trim()).filter(Boolean)
-        : []);
+  const kelasArr = normalisasiArrayKelas(guruObj.kelasDiampu);
 
   mapelArr.forEach(m => {
     const cleanMapel = String(m || "").trim();
@@ -580,28 +576,26 @@ function apakahUjianSesuaiHakGuru(u, session) {
     mapelGuruArray = [session.mapel.toLowerCase().trim()];
   }
 
-  const kelasDiampuArray = getKelasDiampuGuru(session);
+  const kelasDiampuArray = getKelasDiampuGuru(session).map(k => normalisasiNamaKelas(k).toLowerCase());
 
   const mapelUjian = (u.mapel || "").toLowerCase().trim();
-  const targetKelas = Array.isArray(u.kelasTarget)
-    ? u.kelasTarget.map(k => String(k).trim())
-    : (u.kelasTarget ? [String(u.kelasTarget).trim()] : []);
+  const targetKelas = normalisasiArrayKelas(u.kelasTarget).map(k => k.toLowerCase());
 
   const cocokMapel = mapelGuruArray.length > 0 && mapelGuruArray.includes(mapelUjian);
   if (!cocokMapel) return false;
 
   if (mapelKeys.length > 0) {
     const matchedMapelKey = mapelKeys.find(mk => mk.toLowerCase().trim() === mapelUjian);
-    const kelasUntukMapel = matchedMapelKey ? detail[matchedMapelKey] : [];
+    const kelasUntukMapel = matchedMapelKey
+      ? normalisasiArrayKelas(detail[matchedMapelKey]).map(k => k.toLowerCase())
+      : [];
     if (kelasUntukMapel && kelasUntukMapel.length > 0) {
-      const normSet = new Set(kelasUntukMapel.map(normRombel));
-      return targetKelas.some(k => k.toLowerCase() === "semua") || targetKelas.some(k => normSet.has(normRombel(k)));
+      return targetKelas.includes("semua") || targetKelas.some(k => kelasUntukMapel.includes(k));
     }
   }
 
   if (kelasDiampuArray.length > 0) {
-    const normSet = new Set(kelasDiampuArray.map(normRombel));
-    return targetKelas.some(k => k.toLowerCase() === "semua") || targetKelas.some(k => normSet.has(normRombel(k)));
+    return targetKelas.includes("semua") || targetKelas.some(k => kelasDiampuArray.includes(k));
   }
 
   return false;
@@ -620,7 +614,7 @@ function ekstrakMappingDariContainer(containerEl) {
     const boxId = cbMapel.getAttribute("data-box");
     const boxEl = boxId ? document.getElementById(boxId) : null;
     const kelasDipilih = boxEl
-      ? Array.from(boxEl.querySelectorAll("input.kelas-item:checked")).map(k => k.value.trim()).filter(Boolean)
+      ? normalisasiArrayKelas(Array.from(boxEl.querySelectorAll("input.kelas-item:checked")).map(k => k.value))
       : [];
 
     mapelDiampu.push(mapel);
@@ -644,13 +638,20 @@ function renderMappingMapelKelas(containerEl, mapelList, kelasList, existingDeta
     return;
   }
 
+  const kelasNormList = normalisasiArrayKelas(
+    (kelasList || []).map(k => (typeof k === "string" ? k : k?.nama))
+  );
+
   mapelList.forEach((mItem, idx) => {
     const mapelNama = typeof mItem === "string" ? mItem.trim() : String(mItem.nama || "").trim();
     if (!mapelNama) return;
 
-    const isMapelChecked = Object.prototype.hasOwnProperty.call(existingDetail, mapelNama);
-    const kelasDipilih = isMapelChecked && Array.isArray(existingDetail[mapelNama])
-      ? existingDetail[mapelNama]
+    const matchedKey = Object.keys(existingDetail || {}).find(
+      k => String(k).trim().toLowerCase() === mapelNama.toLowerCase()
+    );
+    const isMapelChecked = Boolean(matchedKey);
+    const kelasDipilih = isMapelChecked
+      ? normalisasiArrayKelas(existingDetail[matchedKey]).map(k => k.toLowerCase())
       : [];
 
     const mapelCbId = `cb_mapel_${containerEl.id}_${idx}`;
@@ -659,12 +660,10 @@ function renderMappingMapelKelas(containerEl, mapelList, kelasList, existingDeta
     const card = document.createElement("div");
     card.className = "border rounded bg-white p-2 mb-2";
 
-    const kelasHtml = (kelasList && kelasList.length > 0)
-      ? kelasList.map((kItem, kIdx) => {
-          const namaKelas = typeof kItem === "string" ? kItem.trim() : String(kItem.nama || "").trim();
-          if (!namaKelas) return "";
+    const kelasHtml = kelasNormList.length > 0
+      ? kelasNormList.map((namaKelas, kIdx) => {
           const kId = `cb_kelas_${containerEl.id}_${idx}_${kIdx}`;
-          const checked = kelasDipilih.includes(namaKelas) ? "checked" : "";
+          const checked = kelasDipilih.includes(namaKelas.toLowerCase()) ? "checked" : "";
           return `
             <div class="form-check form-check-inline mb-1">
               <input class="form-check-input kelas-item" type="checkbox" id="${kId}" value="${escapeHtml(namaKelas)}" ${checked}>
@@ -700,6 +699,65 @@ function renderMappingMapelKelas(containerEl, mapelList, kelasList, existingDeta
 
     containerEl.appendChild(card);
   });
+}
+
+function renderCheckboxKelasKeContainer(containerEl, kelasList, selectedKelas = [], inputNameClass = "check-kelas-item", prefixId = "chkKelas") {
+  if (!containerEl) return;
+  containerEl.innerHTML = "";
+
+  const kelasBersih = normalisasiArrayKelas(
+    (kelasList || []).map((k) => (typeof k === "string" ? k : k?.nama))
+  );
+  const selectedSet = new Set(normalisasiArrayKelas(selectedKelas).map((k) => k.toLowerCase()));
+
+  if (kelasBersih.length === 0) {
+    containerEl.innerHTML = `<small class="text-danger">Tidak ada kelas yang tersedia untuk mapel/hak ampu ini.</small>`;
+    return;
+  }
+
+  kelasBersih.forEach((namaKelas, idx) => {
+    const idEl = `${prefixId}_${idx}_${Math.random().toString(36).slice(2, 6)}`;
+    const isChecked = selectedSet.has(namaKelas.toLowerCase()) ? "checked" : "";
+    const div = document.createElement("div");
+    div.className = "form-check mb-1";
+    div.innerHTML = `
+      <input class="form-check-input ${escapeHtml(inputNameClass)}" type="checkbox" value="${escapeHtml(namaKelas)}" id="${idEl}" ${isChecked}>
+      <label class="form-check-label" for="${idEl}">${escapeHtml(namaKelas)}</label>
+    `;
+    containerEl.appendChild(div);
+  });
+}
+
+async function sinkronkanCheckboxKelasBuatUjian(mapelDipilih = "") {
+  const containerCheck = document.getElementById("containerCheckboxKelas");
+  if (!containerCheck) return;
+
+  if ((window.daftarKelas || []).length === 0) {
+    await muatKelasFirestore(false);
+  }
+
+  const session = window.userSession || userSession || {};
+  const masterKelasNorm = normalisasiArrayKelas((window.daftarKelas || []).map((k) => k.nama));
+
+  if (isUserAdmin(session)) {
+    renderCheckboxKelasKeContainer(containerCheck, masterKelasNorm, [], "check-kelas-item", "buatKelasAdmin");
+    return;
+  }
+
+  const kelasAmpuanMapel = getKelasAmpuanUntukMapel(session, mapelDipilih);
+  const allowedSet = new Set(kelasAmpuanMapel.map((k) => k.toLowerCase()));
+  const dariMaster = masterKelasNorm.filter((k) => allowedSet.has(k.toLowerCase()));
+  const tambahanAmpuan = kelasAmpuanMapel.filter(
+    (k) => !dariMaster.some((m) => m.toLowerCase() === k.toLowerCase())
+  );
+
+  renderCheckboxKelasKeContainer(
+    containerCheck,
+    [...dariMaster, ...tambahanAmpuan],
+    [],
+    "check-kelas-item",
+    "buatKelasGuru"
+  );
 }
 
 function getCacheKeyRekapUjian(kodeUjian) {
@@ -744,25 +802,26 @@ function terapkanFilterHasilUjian(rawList) {
           ? session.mapelDiampu.map(m => m.toLowerCase().trim())
           : (session.mapel ? [session.mapel.toLowerCase().trim()] : []));
 
-    const kelasDiampu = getKelasDiampuGuru(session);
+    const kelasDiampu = getKelasDiampuGuru(session).map(k => normalisasiNamaKelas(k).toLowerCase());
 
     listTersaring = listTersaring.filter(h => {
       const mapelHasil = (h.mapel || ujianObj.mapel || "").toLowerCase().trim();
-      const kelasSiswa = (h.kelas || "").trim();
-      const kelasSiswaLower = kelasSiswa.toLowerCase();
+      const kelasSiswaLower = normalisasiNamaKelas(h.kelas || "").toLowerCase();
 
       const cocokMapel = mapelGuruArray.length > 0 && mapelGuruArray.includes(mapelHasil);
       if (!cocokMapel) return false;
 
       if (mapelKeys.length > 0) {
         const matchedMapelKey = mapelKeys.find(mk => mk.toLowerCase().trim() === mapelHasil);
-        const kelasUntukMapel = matchedMapelKey ? detail[matchedMapelKey] : [];
+        const kelasUntukMapel = matchedMapelKey
+          ? normalisasiArrayKelas(detail[matchedMapelKey]).map(k => k.toLowerCase())
+          : [];
         if (kelasUntukMapel && kelasUntukMapel.length > 0) {
-          return kelasUntukMapel.some(k => normRombel(k) === normRombel(kelasSiswa));
+          return kelasUntukMapel.includes(kelasSiswaLower);
         }
       }
 
-      return kelasDiampu.length > 0 && kelasDiampu.some(k => normRombel(k) === normRombel(kelasSiswa));
+      return kelasDiampu.length > 0 && kelasDiampu.includes(kelasSiswaLower);
     });
   }
 
@@ -846,7 +905,7 @@ async function muatKelasFirestore(forceReload = false) {
   if (!forceReload) {
     const cached = readSessionCache("cbt_master_kelas");
     if (Array.isArray(cached)) {
-      daftarKelas = cached;
+      daftarKelas = cached.map(k => ({ ...k, nama: normalisasiNamaKelas(k.nama) })).filter(k => k.nama);
       window.daftarKelas = daftarKelas;
       renderListKelasModal();
       updateAllClassDropdowns();
@@ -856,7 +915,10 @@ async function muatKelasFirestore(forceReload = false) {
 
   const snap = await getDocs(collection(firestoreDb, "kelas"));
   daftarKelas = snap.docs
-    .map(d => ({ id: d.id, ...(d.data() || {}) }))
+    .map(d => {
+      const raw = d.data() || {};
+      return { id: d.id, ...raw, nama: normalisasiNamaKelas(raw.nama) };
+    })
     .filter(k => k.nama)
     .sort((a, b) => String(a.nama).localeCompare(String(b.nama)));
   window.daftarKelas = daftarKelas;
@@ -867,8 +929,9 @@ async function muatKelasFirestore(forceReload = false) {
 
 async function muatUjianFirestore(forceReload = false) {
   const session = window.userSession || userSession || {};
+  const guruKey = sanitizeFirestoreId(session.uid || session.email || session.id || "default");
   const isAdmin = isUserAdmin(session);
-  const cacheKey = getUjianCacheKeyForSession(session);
+  const cacheKey = isAdmin ? "cbt_master_ujian_all" : `cbt_master_ujian_${guruKey}`;
 
   let rawList = null;
   if (!forceReload) {
@@ -907,7 +970,9 @@ async function muatUjianFirestore(forceReload = false) {
     writeSessionCache(cacheKey, rawList);
   }
 
-  daftarUjian = rawList.filter(u => apakahUjianSesuaiHakGuru(u, session));
+  daftarUjian = rawList
+    .map(u => ({ ...u, kelasTarget: normalisasiArrayKelas(u.kelasTarget) }))
+    .filter(u => apakahUjianSesuaiHakGuru(u, session));
   window.daftarUjian = daftarUjian;
 
   renderStats();
@@ -1022,7 +1087,7 @@ async function muatSemuaMasterFirestore(forceReload = false) {
   window.daftarSiswa = [];
   renderStats();
   if (typeof window.filterDataSiswa === "function") {
-    await window.filterDataSiswa(false);
+    window.filterDataSiswa();
   }
 }
 
@@ -1201,7 +1266,10 @@ async function simpanSoalUjianAktif(ujianId, listSoal) {
     daftarUjian[idx].soal = normalized;
     daftarUjian[idx].totalSoal = normalized.length;
   }
-  writeSessionCache(getUjianCacheKeyForSession(window.userSession || userSession), daftarUjian);
+  const session = window.userSession || userSession || {};
+  const guruKey = sanitizeFirestoreId(session.uid || session.email || session.id || "default");
+  const cacheKey = isUserAdmin(session) ? "cbt_master_ujian_all" : `cbt_master_ujian_${guruKey}`;
+  writeSessionCache(cacheKey, daftarUjian);
   window.filterDataUjian();
 }
 
@@ -1234,7 +1302,7 @@ window.handleSimpanKelas = async function(event) {
   if (event) event.preventDefault();
 
   const inputNama = document.getElementById("inputNamaKelas");
-  const namaKelas = inputNama ? inputNama.value.trim() : "";
+  const namaKelas = normalisasiNamaKelas(inputNama ? inputNama.value : "");
 
   if (!namaKelas) {
     alert("Nama kelas tidak boleh kosong!");
@@ -1261,7 +1329,7 @@ window.handleSimpanKelas = async function(event) {
 window.hapusKelas = async (namaKelas) => {
   if (!confirm(`Hapus kelas ${namaKelas}?`)) return;
   try {
-    const cleanKey = sanitizeFirestoreId(namaKelas);
+    const cleanKey = sanitizeFirestoreId(normalisasiNamaKelas(namaKelas));
     await deleteDoc(doc(firestoreDb, "kelas", cleanKey));
     await muatKelasFirestore(true);
   } catch (err) {
@@ -1280,11 +1348,12 @@ function renderListKelasModal() {
   }
 
   daftarKelas.forEach(k => {
+    const namaNorm = normalisasiNamaKelas(k.nama);
     const li = document.createElement("li");
     li.className = "list-group-item d-flex justify-content-between align-items-center py-2";
     li.innerHTML = `
-      <span class="fw-semibold">${escapeHtml(k.nama)}</span>
-      <button class="btn btn-sm btn-outline-danger" onclick="hapusKelas('${escapeHtml(k.nama)}')">
+      <span class="fw-semibold">${escapeHtml(namaNorm)}</span>
+      <button class="btn btn-sm btn-outline-danger" onclick="hapusKelas('${escapeHtml(namaNorm)}')">
         <i class="bi bi-trash"></i>
       </button>
     `;
@@ -1297,14 +1366,10 @@ function updateAllClassDropdowns() {
   const isGuru = session && session.role === "guru";
   const kelasDiampuGuru = getKelasDiampuGuru(session);
 
-  const sumberMasterKelas = Array.isArray(daftarKelas) && daftarKelas.length > 0
-    ? daftarKelas
-    : ROMBEL_DEFAULT.map((nama, idx) => ({ id: `def_${idx}`, nama }));
-
-  let kelasTampil = sumberMasterKelas;
+  let kelasTampil = normalisasiArrayKelas(daftarKelas.map(k => k.nama)).map((nama, idx) => ({ id: `k_${idx}`, nama }));
   if (isGuru) {
-    const allowedSet = new Set(kelasDiampuGuru.map(k => normRombel(k)));
-    const dariMaster = sumberMasterKelas.filter(k => allowedSet.has(normRombel(k.nama)));
+    const allowedSet = new Set(kelasDiampuGuru.map(k => k.toLowerCase()));
+    const dariMaster = kelasTampil.filter(k => allowedSet.has(k.nama.toLowerCase()));
     kelasTampil = dariMaster.length > 0
       ? dariMaster
       : kelasDiampuGuru.map((nama, idx) => ({ id: `ampu_${idx}`, nama }));
@@ -1312,7 +1377,7 @@ function updateAllClassDropdowns() {
 
   const filterSiswa = document.getElementById("filterKelasSiswa");
   if (filterSiswa) {
-    const currVal = filterSiswa.value;
+    const currVal = normalisasiNamaKelas(filterSiswa.value);
     filterSiswa.innerHTML = isGuru
       ? '<option value="">-- Pilih Kelas Ampuan --</option>'
       : '<option value="">-- Pilih Kelas --</option>';
@@ -1324,13 +1389,13 @@ function updateAllClassDropdowns() {
       filterSiswa.appendChild(opt);
     });
 
-    const masihValid = Array.from(filterSiswa.options).some(o => o.value === currVal);
+    const masihValid = Array.from(filterSiswa.options).some(o => o.value.toLowerCase() === currVal.toLowerCase());
     filterSiswa.value = masihValid ? currVal : "";
   }
 
   const filterNilai = document.getElementById("selectFilterKelas");
   if (filterNilai) {
-    const currVal = filterNilai.value;
+    const currVal = normalisasiNamaKelas(filterNilai.value);
     filterNilai.innerHTML = isGuru ? '<option value="">-- Pilih Kelas Ampuan --</option>' : '<option value="">-- Semua Kelas --</option>';
 
     kelasTampil.forEach(k => {
@@ -1344,22 +1409,12 @@ function updateAllClassDropdowns() {
 
   const containerCheck = document.getElementById("containerCheckboxKelas");
   if (containerCheck) {
-    containerCheck.innerHTML = "";
-    kelasTampil.forEach((k, idx) => {
-      const idEl = `checkKelas_${idx}`;
-      const div = document.createElement("div");
-      div.className = "form-check mb-1";
-      div.innerHTML = `
-        <input class="form-check-input check-kelas-item" type="checkbox" value="${escapeHtml(k.nama)}" id="${idEl}">
-        <label class="form-check-label" for="${idEl}">${escapeHtml(k.nama)}</label>
-      `;
-      containerCheck.appendChild(div);
-    });
+    renderCheckboxKelasKeContainer(containerCheck, kelasTampil, [], "check-kelas-item", "checkKelas");
   }
 
   const selectSiswa = document.getElementById("siswaKelas");
   if (selectSiswa) {
-    const currVal = selectSiswa.value;
+    const currVal = normalisasiNamaKelas(selectSiswa.value);
     selectSiswa.innerHTML = '<option value="">-- Pilih Kelas --</option>';
     kelasTampil.forEach(k => {
       const opt = document.createElement("option");
@@ -1371,9 +1426,6 @@ function updateAllClassDropdowns() {
   }
 }
 
-/* ===================================================
-   SELEKSI MASSAL UJIAN & RENDER TABEL UJIAN (#tbodyUjian)
-   =================================================== */
 window.selectedUjianIds = window.selectedUjianIds || new Set();
 
 window.updateSeleksiUjian = function () {
@@ -1448,7 +1500,10 @@ window.aksiMassalStatusUjian = async function (statusTarget) {
       });
     }
 
-    writeSessionCache(getUjianCacheKeyForSession(window.userSession || userSession), daftarUjian);
+    const session = window.userSession || userSession || {};
+    const guruKey = sanitizeFirestoreId(session.uid || session.email || session.id || "default");
+    const cacheKey = isUserAdmin(session) ? "cbt_master_ujian_all" : `cbt_master_ujian_${guruKey}`;
+    writeSessionCache(cacheKey, daftarUjian);
 
     window.selectedUjianIds.clear();
     window.filterDataUjian();
@@ -1472,7 +1527,7 @@ window.filterDataUjian = () => {
     const mapel = (u.mapel || "").toLowerCase();
     const judul = (u.judul || "").toLowerCase();
     const token = (u.token || "").toLowerCase();
-    const kelasText = (Array.isArray(u.kelasTarget) ? u.kelasTarget.join(" ") : (u.kelasTarget || "")).toLowerCase();
+    const kelasText = normalisasiArrayKelas(u.kelasTarget).join(" ").toLowerCase();
     const statusUjian = (u.status || "nonaktif").toLowerCase().trim();
 
     const matchStatus = statusFilter ? (statusUjian === statusFilter) : true;
@@ -1511,7 +1566,8 @@ window.renderTabelUjian = function(listUjian = window.daftarUjian) {
       ? `<span class="badge bg-success"><i class="bi bi-check-circle me-1"></i>Aktif</span>`
       : `<span class="badge bg-secondary"><i class="bi bi-x-circle me-1"></i>Nonaktif</span>`;
 
-    const displayKelas = Array.isArray(u.kelasTarget) ? u.kelasTarget.join(", ") : (u.kelasTarget || "Semua");
+    const kelasNorm = normalisasiArrayKelas(u.kelasTarget);
+    const displayKelas = kelasNorm.length > 0 ? kelasNorm.join(", ") : "Semua";
     const safeId = escapeHtml(u.id);
     const safeStatus = escapeHtml(u.status || "nonaktif");
     const isChecked = window.selectedUjianIds && window.selectedUjianIds.has(String(u.id)) ? "checked" : "";
@@ -1594,9 +1650,9 @@ async function handleSimpanUjian(e) {
   if (checkSemua && checkSemua.checked) {
     selectedKelas = ["Semua"];
   } else {
-    document.querySelectorAll(".check-kelas-item:checked").forEach(cb => {
-      selectedKelas.push(cb.value);
-    });
+    selectedKelas = normalisasiArrayKelas(
+      Array.from(document.querySelectorAll(".check-kelas-item:checked")).map(cb => cb.value)
+    );
   }
 
   if (selectedKelas.length === 0) return alert("Pilih minimal satu target kelas!");
@@ -1646,7 +1702,10 @@ window.toggleStatusUjian = async (id, currentStatus) => {
     ]);
     const idx = daftarUjian.findIndex(u => u.id === id);
     if (idx >= 0) daftarUjian[idx].status = newStatus;
-    writeSessionCache(getUjianCacheKeyForSession(window.userSession || userSession), daftarUjian);
+    const session = window.userSession || userSession || {};
+    const guruKey = sanitizeFirestoreId(session.uid || session.email || session.id || "default");
+    const cacheKey = isUserAdmin(session) ? "cbt_master_ujian_all" : `cbt_master_ujian_${guruKey}`;
+    writeSessionCache(cacheKey, daftarUjian);
     window.filterDataUjian();
     if (typeof window.loadDaftarUjianMonitoring === "function") {
       window.loadDaftarUjianMonitoring();
@@ -1774,9 +1833,7 @@ window.filterDataGuru = () => {
     const mapelFallback = Array.isArray(p.mapelDiampu)
       ? p.mapelDiampu.join(" ").toLowerCase()
       : (p.mapel || "").toLowerCase();
-    const kelasFallback = Array.isArray(p.kelasDiampu)
-      ? p.kelasDiampu.join(" ").toLowerCase()
-      : (p.kelasDiampu || "").toString().toLowerCase();
+    const kelasFallback = normalisasiArrayKelas(p.kelasDiampu).join(" ").toLowerCase();
 
     return (
       nama.includes(keyword) ||
@@ -1850,7 +1907,7 @@ async function handleSimpanSiswa(e) {
   e.preventDefault();
   const nisn = document.getElementById("siswaNisn").value.trim();
   const nama = document.getElementById("siswaNama").value.trim();
-  const kelas = document.getElementById("siswaKelas").value.trim();
+  const kelas = normalisasiNamaKelas(document.getElementById("siswaKelas").value);
   const cleanKey = sanitizeFirestoreId(nisn);
 
   if (!cleanKey || !nama || !kelas) return alert("NISN, Nama siswa, dan Kelas wajib diisi!");
@@ -1870,7 +1927,7 @@ async function handleSimpanSiswa(e) {
 
     removeSessionCache(`cbt_siswa_kelas_${sanitizeFirestoreId(kelas.toLowerCase())}`);
     const filterKelasEl = document.getElementById("filterKelasSiswa");
-    if (filterKelasEl && filterKelasEl.value.trim().toLowerCase() === kelas.toLowerCase()) {
+    if (filterKelasEl && normalisasiNamaKelas(filterKelasEl.value).toLowerCase() === kelas.toLowerCase()) {
       await muatSiswaFirestore(kelas, true);
     }
   } catch (err) {
@@ -1879,7 +1936,7 @@ async function handleSimpanSiswa(e) {
 }
 
 window.cetakKartuUjianSiswa = () => {
-  const filterKelas = document.getElementById("filterKelasSiswa")?.value.trim() || "";
+  const filterKelas = normalisasiNamaKelas(document.getElementById("filterKelasSiswa")?.value || "");
   const container = document.getElementById("containerKartuUjian");
   if (!container) return;
 
@@ -1888,7 +1945,7 @@ window.cetakKartuUjianSiswa = () => {
   }
 
   const siswaFiltered = daftarSiswa.filter(s => {
-    const k = (s.kelas || "").toLowerCase().trim();
+    const k = normalisasiNamaKelas(s.kelas || "").toLowerCase();
     return k === filterKelas.toLowerCase();
   });
 
@@ -1906,14 +1963,14 @@ window.cetakKartuUjianSiswa = () => {
       <div class="card card-ujian-box p-3 mb-2" style="font-size: 11px;">
         <div class="text-center border-bottom pb-1 mb-2">
           <h6 class="fw-bold mb-0" style="font-size: 12px;">KARTU PESERTA UJIAN CBT</h6>
-          <small class="fw-semibold text-uppercase text-secondary">${escapeHtml(APP_IDENTITY)}</small>
+          <small class="fw-semibold text-uppercase text-secondary">SMAN 1 TARAJU</small>
         </div>
         <div class="row align-items-center">
           <div class="col-8">
             <table class="table table-sm table-borderless mb-1">
               <tr><td width="30%" class="py-1">NISN</td><td class="py-1">: <strong>${escapeHtml(s.nisn)}</strong></td></tr>
               <tr><td class="py-1">Nama</td><td class="py-1">: <strong>${escapeHtml(s.nama)}</strong></td></tr>
-              <tr><td class="py-1">Kelas</td><td class="py-1">: <strong>${escapeHtml(s.kelas || "-")}</strong></td></tr>
+              <tr><td class="py-1">Kelas</td><td class="py-1">: <strong>${escapeHtml(normalisasiNamaKelas(s.kelas) || "-")}</strong></td></tr>
             </table>
           </div>
           <div class="col-4 text-center d-flex justify-content-center">
@@ -1954,7 +2011,7 @@ window.cetakKartuUjianSiswa = () => {
 
 async function muatSiswaFirestore(kelasTarget = "", forceReload = false) {
   const session = window.userSession || (typeof userSession !== "undefined" ? userSession : {}) || {};
-  const cleanKelas = String(kelasTarget || "").trim();
+  const cleanKelas = normalisasiNamaKelas(kelasTarget);
 
   if (!cleanKelas) {
     daftarSiswa = [];
@@ -1992,7 +2049,10 @@ async function muatSiswaFirestore(kelasTarget = "", forceReload = false) {
   const qSiswa = query(collection(firestoreDb, "siswa"), where("kelas", "==", cleanKelas));
   const snap = await getDocs(qSiswa);
   const hasilSiswa = snap.docs
-    .map(d => ({ id: d.id, ...(d.data() || {}) }))
+    .map(d => {
+      const raw = d.data() || {};
+      return { id: d.id, ...raw, kelas: normalisasiNamaKelas(raw.kelas) };
+    })
     .sort((a, b) => String(a.nama || "").localeCompare(String(b.nama || "")));
 
   daftarSiswa = hasilSiswa;
@@ -2019,10 +2079,10 @@ function renderTabelSiswaPrompt(pesan) {
 
 function terapkanFilterPencarianSiswa(kelasAktif) {
   const keyword = (document.getElementById("searchSiswa")?.value || "").toLowerCase().trim();
-  const kelasLower = String(kelasAktif || "").toLowerCase().trim();
+  const kelasLower = normalisasiNamaKelas(kelasAktif).toLowerCase();
 
   const hasilFiltered = daftarSiswa.filter(s => {
-    const k = (s.kelas || "").toLowerCase().trim();
+    const k = normalisasiNamaKelas(s.kelas || "").toLowerCase();
     const nama = (s.nama || "").toLowerCase();
     const nisn = (s.nisn || "").toLowerCase();
 
@@ -2051,15 +2111,16 @@ function importSiswaExcel(event) {
       json.forEach(row => {
         const nisn = String(row.NISN || row.nisn || "").trim();
         const nama = String(row.NAMA || row.Nama || row.nama || "").trim();
-        const kelas = String(row.KELAS || row.Kelas || row.kelas || "").trim();
+        const kelas = normalisasiNamaKelas(row.KELAS || row.Kelas || row.kelas || "");
         if (nisn && nama) {
           itemsValid.push({ nisn, nama, kelas });
           if (kelas) kelasTerdampak.add(sanitizeFirestoreId(kelas.toLowerCase()));
         }
       });
 
-      for (let i = 0; i < itemsValid.length; i += FIRESTORE_BATCH_LIMIT) {
-        const chunk = itemsValid.slice(i, i + FIRESTORE_BATCH_LIMIT);
+      const CHUNK_SIZE = 400;
+      for (let i = 0; i < itemsValid.length; i += CHUNK_SIZE) {
+        const chunk = itemsValid.slice(i, i + CHUNK_SIZE);
         const batch = writeBatch(firestoreDb);
         chunk.forEach(item => {
           const cleanKey = sanitizeFirestoreId(item.nisn);
@@ -2074,7 +2135,7 @@ function importSiswaExcel(event) {
       }
 
       kelasTerdampak.forEach(kKey => removeSessionCache(`cbt_siswa_kelas_${kKey}`));
-      const kelasAktif = document.getElementById("filterKelasSiswa")?.value.trim() || "";
+      const kelasAktif = normalisasiNamaKelas(document.getElementById("filterKelasSiswa")?.value || "");
       if (kelasAktif) {
         await muatSiswaFirestore(kelasAktif, true);
       }
@@ -2171,7 +2232,7 @@ function importExcelSoal(event) {
 window.filterDataSiswa = async (forceReload = false) => {
   const session = window.userSession || userSession || {};
   const selectKelasEl = document.getElementById("filterKelasSiswa");
-  const filterKelas = selectKelasEl ? selectKelasEl.value.trim() : "";
+  const filterKelas = normalisasiNamaKelas(selectKelasEl ? selectKelasEl.value : "");
 
   if (!filterKelas) {
     daftarSiswa = [];
@@ -2197,7 +2258,7 @@ window.filterDataSiswa = async (forceReload = false) => {
   const cacheKey = `cbt_siswa_kelas_${sanitizeFirestoreId(filterKelas.toLowerCase())}`;
   const cached = !forceReload ? readSessionCache(cacheKey) : null;
 
-  if (Array.isArray(cached) && cached.length > 0 && cached[0] && String(cached[0].kelas || "").toLowerCase() === filterKelas.toLowerCase()) {
+  if (Array.isArray(cached) && cached.length > 0 && cached[0] && normalisasiNamaKelas(cached[0].kelas || "").toLowerCase() === filterKelas.toLowerCase()) {
     daftarSiswa = cached;
     window.daftarSiswa = daftarSiswa;
     renderStats();
@@ -2226,15 +2287,16 @@ function renderTabelSiswaFiltered(listSiswa) {
   }
 
   listSiswa.forEach((s, i) => {
+    const kelasNorm = normalisasiNamaKelas(s.kelas) || "-";
     const tr = document.createElement("tr");
     tr.innerHTML = `
       <td>${i + 1}</td>
       <td class="font-monospace">${escapeHtml(s.nisn || "-")}</td>
       <td class="fw-bold">${escapeHtml(s.nama || "-")}</td>
-      <td><span class="badge bg-secondary">${escapeHtml(s.kelas || "-")}</span></td>
+      <td><span class="badge bg-secondary">${escapeHtml(kelasNorm)}</span></td>
       ${!isGuru ? `
       <td>
-        <button class="btn btn-sm btn-outline-danger" onclick="hapusSiswa('${escapeHtml(s.nisn)}', '${escapeHtml(s.kelas || "")}')">
+        <button class="btn btn-sm btn-outline-danger" onclick="hapusSiswa('${escapeHtml(s.nisn)}', '${escapeHtml(kelasNorm)}')">
           <i class="bi bi-trash"></i>
         </button>
       </td>` : ""}
@@ -2284,16 +2346,9 @@ window.togglePilihSatuRekap = (docId, checked) => {
   sinkronkanTombolRekapTerpilih();
 };
 
-async function hapusRekapBatchInternal(resultIds) {
-  const validIds = Array.from(new Set((resultIds || []).map(id => String(id || "").trim()).filter(Boolean)));
-  for (let i = 0; i < validIds.length; i += FIRESTORE_BATCH_LIMIT) {
-    const chunk = validIds.slice(i, i + FIRESTORE_BATCH_LIMIT);
-    const batch = writeBatch(firestoreDb);
-    chunk.forEach(id => {
-      batch.delete(doc(firestoreDb, "jawaban_siswa", sanitizeFirestoreId(id)));
-    });
-    await batch.commit();
-  }
+async function hapusSatuRekapInternal(resultId) {
+  if (!resultId) return;
+  await deleteDoc(doc(firestoreDb, "jawaban_siswa", sanitizeFirestoreId(resultId))).catch(() => {});
 }
 
 window.hapusRekapTerpilih = async () => {
@@ -2311,17 +2366,12 @@ window.hapusRekapTerpilih = async () => {
   sinkronkanTombolRekapTerpilih();
 
   try {
-    await hapusRekapBatchInternal(ids);
+    await Promise.all(ids.map((id) => hapusSatuRekapInternal(id)));
 
     const idSet = new Set(ids);
     hasilUjian = hasilUjian.filter((item) => !idSet.has(item.id));
     window.hasilUjian = hasilUjian;
     ids.forEach((id) => rekapTerpilihIds.delete(id));
-
-    const ujianAktif = String(document.getElementById("selectFilterUjian")?.value || "").trim();
-    if (ujianAktif) {
-      writeSessionCache(getCacheKeyRekapUjian(ujianAktif), hasilUjian);
-    }
 
     window.filterRekapNilai();
     alert(`Berhasil menghapus ${ids.length} data hasil ujian.`);
@@ -2335,14 +2385,14 @@ window.hapusRekapTerpilih = async () => {
 };
 
 window.filterRekapNilai = () => {
-  const kelasSelected = document.getElementById("selectFilterKelas")?.value.toLowerCase().trim() || "";
+  const kelasSelected = normalisasiNamaKelas(document.getElementById("selectFilterKelas")?.value || "").toLowerCase();
   const ujianSelected = document.getElementById("selectFilterUjian")?.value || "";
 
   const filteredHasil = hasilUjian.filter(h => {
-    const kelasSiswa = normRombel(h.kelas);
+    const kelasSiswa = normalisasiNamaKelas(h.kelas || "").toLowerCase();
     const ujianId = h.ujianId || h.kodeUjian || "";
 
-    const matchKelas = kelasSelected ? (kelasSiswa === normRombel(kelasSelected)) : true;
+    const matchKelas = kelasSelected ? (kelasSiswa === kelasSelected) : true;
     const matchUjian = ujianSelected ? (ujianId === ujianSelected) : true;
 
     return matchKelas && matchUjian;
@@ -2372,7 +2422,7 @@ function renderTabelNilai(listHasil = hasilUjian) {
       </td>
       <td>${i + 1}</td>
       <td class="font-monospace">${escapeHtml(h.nisn || "-")}</td>
-      <td class="fw-bold">${escapeHtml(h.nama || "-")} <span class="badge bg-light text-dark border ms-1">${escapeHtml(h.kelas || "-")}</span></td>
+      <td class="fw-bold">${escapeHtml(h.nama || "-")} <span class="badge bg-light text-dark border ms-1">${escapeHtml(normalisasiNamaKelas(h.kelas) || "-")}</span></td>
       <td>${escapeHtml(h.mapel || "-")} - ${escapeHtml(h.judul || "-")}</td>
       <td><span class="badge bg-success fs-6">${Number(h.nilai) || 0}</span></td>
       <td class="small text-muted">${escapeHtml(h.waktuSelesai || "-")}</td>
@@ -2397,19 +2447,25 @@ window.openModalTambahUjian = async () => {
   const selectPembuat = document.getElementById("ujianPembuat");
   const selectMapelUjian = document.getElementById("ujianMapel");
 
-  let namaGuru = "";
-  let mapelGuruList = [];
-  let kelasDiampuGuru = [];
+  const session = window.userSession || {};
+  const detailAmpuan = normalisasiDetailAmpuan(session);
+  const mapelDariDetail = Object.keys(detailAmpuan);
+  const mapelGuruList = Array.from(
+    new Set(
+      (mapelDariDetail.length > 0
+        ? mapelDariDetail
+        : (Array.isArray(session.mapelDiampu) ? session.mapelDiampu : (session.mapel ? [session.mapel] : [])))
+        .map((m) => String(m || "").trim())
+        .filter(Boolean)
+    )
+  );
 
-  if (window.userSession) {
-    namaGuru = window.userSession.nama || window.userSession.username || "";
-    mapelGuruList = window.userSession.mapelDiampu || (window.userSession.mapel ? [window.userSession.mapel] : []);
-    kelasDiampuGuru = getKelasDiampuGuru(window.userSession);
-  }
+  let mapelTerpilihAwal = "";
 
-  if (window.userSession && window.userSession.role !== "admin") {
+  if (session && !isUserAdmin(session)) {
+    const namaGuru = session.nama || session.username || "";
     if (selectPembuat) {
-      const opsiAda = Array.from(selectPembuat.options).some(opt => opt.value.toLowerCase() === namaGuru.toLowerCase());
+      const opsiAda = Array.from(selectPembuat.options).some((opt) => opt.value.toLowerCase() === namaGuru.toLowerCase());
       if (!opsiAda && namaGuru) {
         const opt = document.createElement("option");
         opt.value = namaGuru;
@@ -2422,13 +2478,26 @@ window.openModalTambahUjian = async () => {
 
     if (selectMapelUjian) {
       selectMapelUjian.innerHTML = "";
-      mapelGuruList.forEach(m => {
+      mapelGuruList.forEach((m) => {
         const opt = document.createElement("option");
         opt.value = m;
         opt.textContent = m;
         selectMapelUjian.appendChild(opt);
       });
-      selectMapelUjian.disabled = false;
+
+      if (mapelGuruList.length === 1) {
+        selectMapelUjian.value = mapelGuruList[0];
+        selectMapelUjian.disabled = true;
+        mapelTerpilihAwal = mapelGuruList[0];
+      } else {
+        selectMapelUjian.disabled = false;
+        mapelTerpilihAwal = mapelGuruList[0] || "";
+        if (mapelTerpilihAwal) selectMapelUjian.value = mapelTerpilihAwal;
+      }
+
+      selectMapelUjian.onchange = async (ev) => {
+        await sinkronkanCheckboxKelasBuatUjian(ev.target.value);
+      };
     }
   } else {
     if (selectPembuat) {
@@ -2437,45 +2506,21 @@ window.openModalTambahUjian = async () => {
     }
     if (selectMapelUjian) {
       selectMapelUjian.disabled = false;
-      if (window.daftarMapelMaster) {
-        selectMapelUjian.innerHTML = '<option value="">-- Pilih Mata Pelajaran --</option>';
-        window.daftarMapelMaster.forEach(m => {
-          selectMapelUjian.innerHTML += `<option value="${escapeHtml(m.nama)}">${escapeHtml(m.nama)}</option>`;
-        });
+      if ((window.daftarMapelMaster || []).length === 0) {
+        await muatMapelFirestore(false);
       }
-    }
-  }
-
-  const containerCheck = document.getElementById("containerCheckboxKelas");
-  if (containerCheck) {
-    containerCheck.innerHTML = `<small class="text-muted">Memuat kelas...</small>`;
-
-    if ((window.daftarKelas || []).length === 0) {
-      await muatKelasFirestore(false);
-    }
-
-    let listKelasAktif = window.daftarKelas || [];
-    if (window.userSession && window.userSession.role !== "admin") {
-      const allowedSet = new Set(kelasDiampuGuru.map(k => k.toLowerCase()));
-      listKelasAktif = listKelasAktif.filter(k => allowedSet.has(String(k.nama || "").trim().toLowerCase()));
-    }
-
-    containerCheck.innerHTML = "";
-    if (listKelasAktif.length === 0) {
-      containerCheck.innerHTML = `<small class="text-danger">Tidak ada kelas hak ampu yang terdaftar.</small>`;
-    } else {
-      listKelasAktif.forEach((k, idx) => {
-        const idEl = `checkKelas_${idx}`;
-        const div = document.createElement("div");
-        div.className = "form-check mb-1";
-        div.innerHTML = `
-          <input class="form-check-input check-kelas-item" type="checkbox" value="${escapeHtml(k.nama)}" id="${idEl}">
-          <label class="form-check-label" for="${idEl}">${escapeHtml(k.nama)}</label>
-        `;
-        containerCheck.appendChild(div);
+      selectMapelUjian.innerHTML = '<option value="">-- Pilih Mata Pelajaran --</option>';
+      (window.daftarMapelMaster || []).forEach((m) => {
+        selectMapelUjian.innerHTML += `<option value="${escapeHtml(m.nama)}">${escapeHtml(m.nama)}</option>`;
       });
+      mapelTerpilihAwal = selectMapelUjian.value || "";
+      selectMapelUjian.onchange = async (ev) => {
+        await sinkronkanCheckboxKelasBuatUjian(ev.target.value);
+      };
     }
   }
+
+  await sinkronkanCheckboxKelasBuatUjian(mapelTerpilihAwal);
 
   const modalEl = document.getElementById("modalUjian");
   if (modalEl && window.bootstrap) bootstrap.Modal.getOrCreateInstance(modalEl).show();
@@ -2508,7 +2553,9 @@ window.openModalSoal = async (idUjian) => {
   }
 
   let daftarSoalTampil = Array.isArray(u.soal) ? u.soal : [];
-  if (daftarSoalTampil.length === 0) {
+  const paksaAmbilUlang = daftarSoalTampil.length === 0;
+
+  if (paksaAmbilUlang) {
     try {
       const soalFs = await ambilSoalFirestore(idUjian);
       if (Array.isArray(soalFs)) {
@@ -2550,10 +2597,6 @@ window.hapusUjian = async (id) => {
       await batch.commit();
     }
 
-    removeSessionCache(`cbt_soal_${cleanId}`);
-    removeSessionCache(`cbt_monitoring_${cleanId}`);
-    removeSessionCache(getCacheKeyRekapUjian(id));
-
     if (document.getElementById("selectUjianMonitoring")?.value === id) {
       document.getElementById("selectUjianMonitoring").value = "";
       window.loadDataMonitoring();
@@ -2593,7 +2636,7 @@ window.hapusSiswa = async (nisn, kelasSiswa = "") => {
     const cleanKey = sanitizeFirestoreId(nisn);
     await deleteDoc(doc(firestoreDb, "siswa", cleanKey));
 
-    const kelasAktif = kelasSiswa || document.getElementById("filterKelasSiswa")?.value.trim() || "";
+    const kelasAktif = normalisasiNamaKelas(kelasSiswa || document.getElementById("filterKelasSiswa")?.value || "");
     if (kelasAktif) {
       removeSessionCache(`cbt_siswa_kelas_${sanitizeFirestoreId(kelasAktif.toLowerCase())}`);
       await muatSiswaFirestore(kelasAktif, true);
@@ -2626,8 +2669,8 @@ window.downloadTemplateSoal = () => {
 
 window.downloadTemplateSiswa = () => {
   const data = [
-    { NISN: "0081234561", NAMA: "Ahmad Rizky", KELAS: `${TINGKAT_AKTIF}.01` },
-    { NISN: "0081234562", NAMA: "Siti Nurhaliza", KELAS: `${TINGKAT_AKTIF}.02` }
+    { NISN: "0081234561", NAMA: "Ahmad Rizky", KELAS: "X.01" },
+    { NISN: "0081234562", NAMA: "Siti Nurhaliza", KELAS: "XI.01" }
   ];
   const ws = XLSX.utils.json_to_sheet(data);
   const wb = XLSX.utils.book_new();
@@ -2861,7 +2904,7 @@ if (formTambahSoalEl) {
 
     const inputUrlEl = document.getElementById("soalGambarUrl");
     const urlDariInput = inputUrlEl ? normalisasiLinkGambarInput(inputUrlEl.value) : "";
-    const gambarUrlFinal = urlDariInput || (inputUrlEl && !inputUrlEl.value.trim() ? "" : (window.currentEditGambarLama || ""));
+    let gambarUrlFinal = urlDariInput || (inputUrlEl && !inputUrlEl.value.trim() ? "" : (window.currentEditGambarLama || ""));
 
     const listSoal = Array.isArray(window.currentUjianActive.soal) ? [...window.currentUjianActive.soal] : [];
     const isEditMode = window.currentEditSoalIndex !== null && window.currentEditSoalIndex >= 0;
@@ -3023,12 +3066,16 @@ function updateGuruDropdown() {
 
 window.bukaModalEditUjian = async (ujianId) => {
   try {
-    let data = (Array.isArray(window.daftarUjian) ? window.daftarUjian : []).find(u => u.id === ujianId);
+    let data = (Array.isArray(window.daftarUjian) ? window.daftarUjian : []).find((u) => u.id === ujianId);
 
     if (!data) {
       const snap = await getDoc(doc(firestoreDb, "ujian", sanitizeFirestoreId(ujianId)));
       if (!snap.exists()) return alert("Data ujian tidak ditemukan!");
       data = snap.data() || {};
+    }
+
+    if ((window.daftarKelas || []).length === 0) {
+      await muatKelasFirestore(false);
     }
 
     document.getElementById("editUjianId").value = ujianId;
@@ -3037,6 +3084,35 @@ window.bukaModalEditUjian = async (ujianId) => {
 
     const elToken = document.getElementById("editTokenUjian");
     if (elToken) elToken.value = data.token || "";
+
+    const containerEditKelas = document.getElementById("containerCheckboxEditKelas");
+    if (containerEditKelas) {
+      const session = window.userSession || userSession || {};
+      const kelasTersimpan = normalisasiArrayKelas(data.kelasTarget);
+      const masterKelasNorm = normalisasiArrayKelas((window.daftarKelas || []).map((k) => k.nama));
+
+      let opsiKelasEdit = masterKelasNorm;
+      if (!isUserAdmin(session)) {
+        const kelasAmpuanMapel = getKelasAmpuanUntukMapel(session, data.mapel || "");
+        const allowedSet = new Set(kelasAmpuanMapel.map((k) => k.toLowerCase()));
+        const dariMaster = masterKelasNorm.filter((k) => allowedSet.has(k.toLowerCase()));
+        opsiKelasEdit = Array.from(
+          new Set([...dariMaster, ...kelasAmpuanMapel, ...kelasTersimpan].map((k) => normalisasiNamaKelas(k))).values()
+        ).filter(Boolean);
+      } else {
+        opsiKelasEdit = Array.from(
+          new Set([...masterKelasNorm, ...kelasTersimpan].map((k) => normalisasiNamaKelas(k))).values()
+        ).filter(Boolean);
+      }
+
+      renderCheckboxKelasKeContainer(
+        containerEditKelas,
+        opsiKelasEdit,
+        kelasTersimpan,
+        "check-edit-kelas-item",
+        "editKelas"
+      );
+    }
 
     const modalEl = document.getElementById("modalEditUjian");
     if (modalEl && window.bootstrap) {
@@ -3055,41 +3131,36 @@ window.simpanPerubahanUjian = async (e) => {
   const durasiBaru = document.getElementById("editDurasiUjian").value.trim();
   const tokenBaru = document.getElementById("editTokenUjian")?.value.trim().toUpperCase() || "";
 
+  const kelasDipilih = normalisasiArrayKelas(
+    Array.from(document.querySelectorAll("#containerCheckboxEditKelas .check-edit-kelas-item:checked")).map(
+      (cb) => cb.value
+    )
+  );
+
   if (!ujianId || !judulBaru || !durasiBaru || !tokenBaru) {
     alert("Mohon lengkapi semua data termasuk token!");
     return;
   }
 
-  const durasiAngka = parseInt(durasiBaru, 10) || durasiBaru;
-  const cleanId = sanitizeFirestoreId(ujianId);
+  if (kelasDipilih.length === 0) {
+    alert("Pilih minimal satu target kelas!");
+    return;
+  }
 
   try {
-    await updateDoc(doc(firestoreDb, "ujian", cleanId), {
+    await updateDoc(doc(firestoreDb, "ujian", sanitizeFirestoreId(ujianId)), {
       judul: judulBaru,
-      durasi: durasiAngka,
+      durasi: parseInt(durasiBaru, 10) || durasiBaru,
       token: tokenBaru,
+      kelasTarget: kelasDipilih,
       updatedAt: serverTimestamp()
     });
-
-    const idx = daftarUjian.findIndex(u => u.id === ujianId || sanitizeFirestoreId(u.id) === cleanId);
-    if (idx >= 0) {
-      daftarUjian[idx].judul = judulBaru;
-      daftarUjian[idx].durasi = durasiAngka;
-      daftarUjian[idx].token = tokenBaru;
-      writeSessionCache(getUjianCacheKeyForSession(window.userSession || userSession), daftarUjian);
-      window.filterDataUjian();
-      if (typeof window.loadDaftarUjianMonitoring === "function") {
-        window.loadDaftarUjianMonitoring();
-      }
-    } else {
-      await muatUjianFirestore(true);
-    }
-
-    alert("Ujian dan token berhasil diperbarui!");
+    alert("Ujian, token, dan target kelas berhasil diperbarui!");
     const modalEl = document.getElementById("modalEditUjian");
     if (modalEl && window.bootstrap) {
       bootstrap.Modal.getOrCreateInstance(modalEl)?.hide();
     }
+    await muatUjianFirestore(true);
   } catch (error) {
     alert("Gagal memperbarui ujian: " + error.message);
   }
@@ -3117,23 +3188,17 @@ window.paksaSelesaiPeserta = async (ujianId, nisn) => {
 window.resetStatusPeserta = async (ujianId, nisn) => {
   if (!confirm(`Yakin ingin mereset awal status siswa dengan NISN ${nisn}? Siswa akan dapat memulai ulang dari awal.`)) return;
   try {
-    const cleanUjian = sanitizeFirestoreId(ujianId);
-    const cleanNisn = sanitizeFirestoreId(nisn);
     await Promise.all([
-      deleteDoc(doc(firestoreDb, "jawaban_siswa", `${cleanNisn}_${cleanUjian}`)).catch(() => {}),
+      deleteDoc(doc(firestoreDb, "jawaban_siswa", `${sanitizeFirestoreId(nisn)}_${sanitizeFirestoreId(ujianId)}`)).catch(() => {}),
       deleteDoc(doc(firestoreDb, "status_peserta", getStatusPesertaDocId(ujianId, nisn))).catch(() => {})
     ]);
-    removeSessionCache(`cbt_monitoring_${cleanUjian}`);
-    removeSessionCache(getCacheKeyRekapUjian(ujianId));
+    removeSessionCache(`cbt_monitoring_${sanitizeFirestoreId(ujianId)}`);
     await window.loadDataMonitoring(true);
     alert("Status peserta berhasil direset awal! Siswa kini dapat masuk kembali menggunakan token ujian.");
   } catch (error) {
     alert("Gagal mereset status: " + error.message);
   }
 };
-
-let dataMonitoringPeserta = [];
-let nisnTerpilihMonitoring = new Set();
 
 function sinkronkanTombolMassalMonitoring() {
   const jumlah = nisnTerpilihMonitoring.size;
@@ -3195,7 +3260,7 @@ window.filterTabelMonitoring = () => {
   const filtered = dataMonitoringPeserta.filter(item => {
     const nisn = String(item.nisn || "").toLowerCase();
     const nama = String(item.nama || "").toLowerCase();
-    const kelas = String(item.kelas || "").toLowerCase();
+    const kelas = normalisasiNamaKelas(item.kelas || "").toLowerCase();
     const statusRaw = String(item.status || "").toLowerCase().trim();
     const sinyal = String(item.sinyal || item.keterangan || "").toLowerCase();
 
@@ -3272,7 +3337,7 @@ window.filterTabelMonitoring = () => {
         <td>${idx + 1}</td>
         <td>${escapeHtml(s.nisn || nisn)}</td>
         <td class="fw-bold">${escapeHtml(s.nama || "-")}</td>
-        <td>${escapeHtml(s.kelas || "-")}</td>
+        <td>${escapeHtml(normalisasiNamaKelas(s.kelas) || "-")}</td>
         <td>${badgeStatus} <div class="small text-muted mt-1">${escapeHtml(sinyalInfo)}</div></td>
         <td>${escapeHtml(s.waktuMulai || "-")}</td>
         <td class="text-center">${tombolAksi}</td>
@@ -3306,7 +3371,6 @@ window.aksiMassalMonitoring = async (mode) => {
 
   try {
     const waktuSekarang = new Date().toISOString();
-    const cleanUjian = sanitizeFirestoreId(ujianId);
     const CHUNK_SIZE = 200;
 
     for (let i = 0; i < daftarNisn.length; i += CHUNK_SIZE) {
@@ -3328,7 +3392,7 @@ window.aksiMassalMonitoring = async (mode) => {
           }, { merge: true });
         } else if (mode === "reset_awal") {
           batch.delete(statusDocRef);
-          batch.delete(doc(firestoreDb, "jawaban_siswa", `${cleanNisn}_${cleanUjian}`));
+          batch.delete(doc(firestoreDb, "jawaban_siswa", `${cleanNisn}_${sanitizeFirestoreId(ujianId)}`));
         }
       });
 
@@ -3342,10 +3406,7 @@ window.aksiMassalMonitoring = async (mode) => {
       checkAll.indeterminate = false;
     }
 
-    removeSessionCache(`cbt_monitoring_${cleanUjian}`);
-    if (mode === "reset_awal") {
-      removeSessionCache(getCacheKeyRekapUjian(ujianId));
-    }
+    removeSessionCache(`cbt_monitoring_${sanitizeFirestoreId(ujianId)}`);
     await window.loadDataMonitoring(true);
 
     requestAnimationFrame(() => {
@@ -3388,9 +3449,7 @@ window.filterOpsiUjianMonitoring = () => {
 
   const cocok = ujianValid.filter(ujian => {
     if (!keyword) return true;
-    const kelasStr = Array.isArray(ujian.kelasTarget)
-      ? ujian.kelasTarget.join(" ")
-      : (ujian.kelasTarget || "");
+    const kelasStr = normalisasiArrayKelas(ujian.kelasTarget).join(" ");
     const gabungan = `${ujian.mapel || ""} ${ujian.judul || ""} ${ujian.token || ""} ${kelasStr}`.toLowerCase();
     return gabungan.includes(keyword);
   });
@@ -3471,13 +3530,9 @@ window.loadDataMonitoring = async (forceReload = false) => {
   const session = window.userSession || (typeof userSession !== "undefined" ? userSession : {}) || {};
   const isGuru = session && session.role === "guru";
   const ujianTerpilih = (window.daftarUjian || []).find(u => u.id === ujianId);
-  const detailGuru = isGuru ? normalisasiDetailAmpuan(session) : {};
-  const mapelUjianKey = isGuru && ujianTerpilih
-    ? Object.keys(detailGuru).find(mk => mk.toLowerCase().trim() === (ujianTerpilih.mapel || "").toLowerCase().trim())
-    : "";
-  const kelasAmpuanMapelIni = mapelUjianKey && Array.isArray(detailGuru[mapelUjianKey]) && detailGuru[mapelUjianKey].length > 0
-    ? detailGuru[mapelUjianKey]
-    : getKelasDiampuGuru(session);
+  const kelasAmpuanMapelIni = isGuru
+    ? getKelasAmpuanUntukMapel(session, ujianTerpilih?.mapel || "").map(k => k.toLowerCase())
+    : [];
 
   const cacheKey = `cbt_monitoring_${sanitizeFirestoreId(ujianId)}`;
   let rawPeserta = null;
@@ -3525,8 +3580,8 @@ window.loadDataMonitoring = async (forceReload = false) => {
 
   const listPeserta = rawPeserta.filter((s) => {
     if (isGuru && kelasAmpuanMapelIni.length > 0) {
-      const kelasPeserta = normRombel(s.kelas);
-      return kelasAmpuanMapelIni.some(k => normRombel(k) === kelasPeserta);
+      const kelasPeserta = normalisasiNamaKelas(s.kelas || "").toLowerCase();
+      return kelasAmpuanMapelIni.includes(kelasPeserta);
     }
     return true;
   });
@@ -3557,14 +3612,10 @@ window.refreshMonitoringManual = async () => {
 window.hapusHasilUjian = async (resultId) => {
   if (!confirm("Apakah Anda yakin ingin menghapus data hasil ujian siswa ini?")) return;
   try {
-    await hapusRekapBatchInternal([resultId]);
+    await hapusSatuRekapInternal(resultId);
     rekapTerpilihIds.delete(resultId);
     hasilUjian = hasilUjian.filter(item => item.id !== resultId);
     window.hasilUjian = hasilUjian;
-    const ujianAktif = String(document.getElementById("selectFilterUjian")?.value || "").trim();
-    if (ujianAktif) {
-      writeSessionCache(getCacheKeyRekapUjian(ujianAktif), hasilUjian);
-    }
     window.filterRekapNilai();
     alert("Data hasil ujian berhasil dihapus.");
   } catch (error) {
@@ -3576,9 +3627,11 @@ window.hapusHasilUjian = async (resultId) => {
 window.downloadRekapNilaiPerKelas = (kelasFilter, ujianIdFilter) => {
   if (!hasilUjian || hasilUjian.length === 0) return alert("Belum ada data nilai!");
 
+  const kelasFilterNorm = normalisasiNamaKelas(kelasFilter || "").toLowerCase();
+
   const dataFiltered = hasilUjian.filter(item => {
     let matchKelas = true, matchUjian = true;
-    if (kelasFilter) matchKelas = (item.kelas && item.kelas.trim().toLowerCase() === kelasFilter.trim().toLowerCase());
+    if (kelasFilterNorm) matchKelas = (normalisasiNamaKelas(item.kelas || "").toLowerCase() === kelasFilterNorm);
     if (ujianIdFilter) matchUjian = (item.ujianId === ujianIdFilter || item.kodeUjian === ujianIdFilter || item.judul === ujianIdFilter || item.mapel === ujianIdFilter);
     return matchKelas && matchUjian;
   });
@@ -3590,7 +3643,7 @@ window.downloadRekapNilaiPerKelas = (kelasFilter, ujianIdFilter) => {
       "No": index + 1,
       "NISN": sanitasiSelExcel(item.nisn, 100),
       "Nama Siswa": sanitasiSelExcel(item.nama, 500),
-      "Kelas": sanitasiSelExcel(item.kelas || "-", 100),
+      "Kelas": sanitasiSelExcel(normalisasiNamaKelas(item.kelas) || "-", 100),
       "Mata Pelajaran": sanitasiSelExcel(item.mapel, 250),
       "Judul Ujian": sanitasiSelExcel(item.judul, 500),
       "Nilai": Number(item.nilai) || 0,
@@ -3741,9 +3794,10 @@ async function _tulisRecordsKoleksiBackup(koleksi, records) {
 
   const targetFsCollection = koleksi === "guru" ? "pengguna" : koleksi;
   let totalTulis = 0;
+  const BATCH_LIMIT = 400;
 
-  for (let i = 0; i < records.length; i += FIRESTORE_BATCH_LIMIT) {
-    const chunk = records.slice(i, i + FIRESTORE_BATCH_LIMIT);
+  for (let i = 0; i < records.length; i += BATCH_LIMIT) {
+    const chunk = records.slice(i, i + BATCH_LIMIT);
     const batch = writeBatch(firestoreDb);
 
     for (const rawItem of chunk) {
@@ -3827,7 +3881,7 @@ window.exportKoleksiJson = async function (koleksi) {
     const tanggal = new Date().toISOString().slice(0, 10);
     const namaFile = `backup_${namaKoleksi}_${tanggal}.json`;
     _unduhJsonFile(namaFile, {
-      app: APP_IDENTITY,
+      app: "CBT-SMAN-1-TARAJU",
       version: 1,
       koleksi: namaKoleksi,
       exportedAt: new Date().toISOString(),
@@ -3888,7 +3942,7 @@ window.exportSemuaKoleksiJson = async function () {
 
     const namaFile = `backup_full_cbt_${tanggal}.json`;
     _unduhJsonFile(namaFile, {
-      app: APP_IDENTITY,
+      app: "CBT-SMAN-1-TARAJU",
       version: 1,
       backupType: "FULL_DATABASE",
       exportedAt: new Date().toISOString(),
@@ -3954,8 +4008,3 @@ window.picuImportJsonMenu = function (koleksiTarget) {
   document.body.appendChild(inputFile);
   inputFile.click();
 };
-
-window.normRombel = normRombel;
-window.getDaftarKelasFilterGuru = getDaftarKelasFilterGuru;
-window.isKelasDiizinkanUntukUser = isKelasDiizinkanUntukUser;
-window.updateAllClassDropdowns = updateAllClassDropdowns;
